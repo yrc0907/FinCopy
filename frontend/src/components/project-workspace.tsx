@@ -1,55 +1,299 @@
-import { ArrowLeft, Command } from "lucide-react";
-import { motion } from "framer-motion";
+import { useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+
 import type { ProjectItem } from "../types/project";
+import type { SystemConfig } from "../types/settings";
+import type { WorkspaceIngestStatus, WorkspacePayload } from "../types/workspace";
+import {
+  createGenerationTasks,
+  fetchProjectIngestStatus,
+  fetchProjectWorkspace,
+  generateProjectDrafts,
+  startProjectIngest,
+} from "../lib/workspace";
+import {
+  buildWorkspaceMetrics,
+  workspaceActions,
+  type WorkspaceActionId,
+} from "./project-workspace-data";
+import { ProjectWorkspaceSceneTable } from "./project-workspace-scene-table";
+import { ProjectWorkspaceStoryPanel } from "./project-workspace-story-panel";
+import { ProjectWorkspaceSummary } from "./project-workspace-summary";
+import { ProjectWorkspaceToolbar } from "./project-workspace-toolbar";
 
 type ProjectWorkspaceProps = {
   project: ProjectItem | null;
+  settings: SystemConfig;
   onBack: () => void;
 };
 
-export function ProjectWorkspace({ project, onBack }: ProjectWorkspaceProps) {
+const DEFAULT_CHARACTER_PROMPT = "A new protagonist with the same shot rhythm";
+const INGEST_POLL_DELAY_MS = 300;
+
+const wait = (duration: number) =>
+  new Promise((resolve) => {
+    window.setTimeout(resolve, duration);
+  });
+
+const shouldAutoIngestWorkspace = (
+  project: ProjectItem | null,
+  payload: WorkspacePayload | null,
+) =>
+  Boolean(
+    project?.isVideo &&
+      payload &&
+      payload.scenes.length === 0 &&
+      ["idle", "running", "failed"].includes(payload.workflow.ingestStatus),
+  );
+
+export function ProjectWorkspace({
+  project,
+  settings,
+  onBack,
+}: ProjectWorkspaceProps) {
+  const [workspace, setWorkspace] = useState<WorkspacePayload | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [preparingScenes, setPreparingScenes] = useState(false);
+  const [ingestStatus, setIngestStatus] = useState<WorkspaceIngestStatus | null>(null);
+  const [runningAction, setRunningAction] = useState<WorkspaceActionId | null>(null);
+  const [characterPrompt, setCharacterPrompt] = useState(DEFAULT_CHARACTER_PROMPT);
+  const autoIngestProjectIdRef = useRef<string | null>(null);
+  const currentProjectIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
+
+  useEffect(() => {
+    currentProjectIdRef.current = project?.id ?? null;
+  }, [project?.id]);
+
+  useEffect(() => {
+    let active = true;
+    autoIngestProjectIdRef.current = null;
+    setPreparingScenes(false);
+    setIngestStatus(null);
+
+    if (!project) {
+      setWorkspace(null);
+      return undefined;
+    }
+
+    const loadWorkspace = async () => {
+      setLoading(true);
+
+      try {
+        const payload = await fetchProjectWorkspace(project.id);
+
+        if (active) {
+          setWorkspace(payload);
+        }
+      } catch (error) {
+        if (!active) {
+          return;
+        }
+
+        const message = error instanceof Error ? error.message : "Unable to load workspace.";
+        toast.error(`Workspace load failed: ${message}`);
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    };
+
+    void loadWorkspace();
+
+    return () => {
+      active = false;
+    };
+  }, [project]);
+
+  useEffect(() => {
+    if (!project || loading || preparingScenes || !shouldAutoIngestWorkspace(project, workspace)) {
+      return;
+    }
+
+    if (autoIngestProjectIdRef.current === project.id) {
+      return;
+    }
+
+    autoIngestProjectIdRef.current = project.id;
+    const autoIngest = async () => {
+      setPreparingScenes(true);
+
+      try {
+        await runIngestWithProgress(project.id);
+      } catch (error) {
+        if (!mountedRef.current || currentProjectIdRef.current !== project.id) {
+          return;
+        }
+
+        const message = error instanceof Error ? error.message : "Unable to ingest scenes.";
+        toast.error(`Workspace action failed: ${message}`);
+      } finally {
+        if (mountedRef.current && currentProjectIdRef.current === project.id) {
+          setPreparingScenes(false);
+        }
+      }
+    };
+
+    void autoIngest();
+  }, [loading, preparingScenes, project, workspace]);
+
+  const applyIngestStatus = (
+    projectId: string,
+    status: WorkspaceIngestStatus,
+  ) => {
+    if (mountedRef.current && currentProjectIdRef.current === projectId) {
+      setIngestStatus(status);
+    }
+  };
+
+  const runIngestWithProgress = async (projectId: string) => {
+    let status = await startProjectIngest(projectId);
+    applyIngestStatus(projectId, status);
+
+    while (status.status === "running") {
+      await wait(INGEST_POLL_DELAY_MS);
+      status = await fetchProjectIngestStatus(projectId);
+      applyIngestStatus(projectId, status);
+
+      const workspacePayload = await fetchProjectWorkspace(projectId);
+
+      if (mountedRef.current && currentProjectIdRef.current === projectId) {
+        setWorkspace(workspacePayload);
+      }
+    }
+
+    if (status.status === "failed") {
+      throw new Error(status.error || status.message || "Ingest failed.");
+    }
+
+    const payload = await fetchProjectWorkspace(projectId);
+
+    if (mountedRef.current && currentProjectIdRef.current === projectId) {
+      setWorkspace(payload);
+    }
+  };
+
+  const runAction = async (actionId: WorkspaceActionId) => {
+    if (!project) {
+      return;
+    }
+
+    setRunningAction(actionId);
+
+    try {
+      if (actionId === "ingest") {
+        setPreparingScenes(true);
+        await runIngestWithProgress(project.id);
+        toast.success("Scenes ingested.");
+        return;
+      }
+
+      if (actionId === "drafts") {
+        const payload = await generateProjectDrafts(project.id, {
+          characterPrompt,
+          vlmConfig: settings.vlmConfigs[0],
+          llmConfig: settings.llmConfigs[0],
+        });
+        setWorkspace(payload);
+        toast.success("Drafts generated.");
+        return;
+      }
+
+      const sceneIds =
+        workspace?.scenes.filter((scene) => scene.draft).map((scene) => scene.id) ?? [];
+
+      const payload = await createGenerationTasks(project.id, {
+        provider: "manual",
+        sceneIds,
+      });
+      setWorkspace(payload);
+      toast.success("Generation tasks created.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Action failed.";
+      toast.error(`Workspace action failed: ${message}`);
+    } finally {
+      if (actionId === "ingest") {
+        setPreparingScenes(false);
+      }
+
+      setRunningAction(null);
+    }
+  };
+
+  const scenes = workspace?.scenes ?? [];
+  const tasks = workspace?.generationTasks ?? [];
+  const displayPreparing =
+    (preparingScenes && scenes.length === 0) ||
+    Boolean(project?.isVideo && loading && workspace === null);
+  const workflow =
+    workspace?.workflow ?? (project ? { ingestStatus: "idle", analysisStatus: "idle", generationStatus: "idle" } : null);
+  const effectiveWorkflow =
+    displayPreparing && workflow
+      ? { ...workflow, ingestStatus: "running" }
+      : workflow;
+  const metrics = buildWorkspaceMetrics(scenes, tasks, effectiveWorkflow);
+  const actionStates = workspaceActions.map((action) => {
+    if (action.id === "drafts") {
+      return {
+        ...action,
+        disabled: scenes.length === 0 || !!runningAction || displayPreparing,
+      };
+    }
+
+    if (action.id === "tasks") {
+      return {
+        ...action,
+        disabled:
+          scenes.filter((scene) => scene.draft).length === 0 ||
+          !!runningAction ||
+          displayPreparing,
+      };
+    }
+
+    return { ...action, disabled: !!runningAction || displayPreparing };
+  });
+
   return (
-    <div className="h-screen w-screen bg-black text-white flex flex-col p-6 md:p-10 font-sans relative overflow-hidden select-none">
-      <div className="absolute inset-0 fincap-gradient pointer-events-none" />
+    <div className="relative h-screen w-screen overflow-hidden bg-black text-white">
+      <div className="pointer-events-none absolute inset-0 fincap-gradient" />
 
-      <nav className="flex items-center justify-between mb-8 md:mb-16 relative z-20 shrink-0">
-        <div className="flex items-center gap-3 md:gap-5">
-          <div className="w-9 h-9 md:w-11 md:h-11 bg-white flex items-center justify-center rounded-xl md:rounded-2xl shadow-[0_0_30px_rgba(255,255,255,0.1)]">
-            <Command size={18} className="text-black md:hidden" />
-            <Command size={22} className="text-black hidden md:block" />
+      <div className="relative z-10 flex h-full flex-col">
+        <div className="min-h-0 flex-1 p-4 md:p-6">
+          <div className="glass flex h-full flex-col overflow-hidden rounded-[32px] border-white/[0.04] shadow-[0_40px_140px_rgba(0,0,0,0.55)] md:rounded-[40px]">
+            <ProjectWorkspaceToolbar
+              actions={actionStates}
+              project={workspace?.project ?? project}
+              workflow={effectiveWorkflow}
+              runningAction={runningAction}
+              characterPrompt={characterPrompt}
+              onCharacterPromptChange={setCharacterPrompt}
+              onAction={runAction}
+              onBack={onBack}
+            />
+            <ProjectWorkspaceSummary metrics={metrics} />
+            <ProjectWorkspaceStoryPanel
+              story={workspace?.story ?? null}
+              storyBeats={workspace?.storyBeats ?? []}
+            />
+            <ProjectWorkspaceSceneTable
+              scenes={scenes}
+              tasks={tasks}
+              loading={loading}
+              preparing={displayPreparing}
+              ingestStatus={ingestStatus}
+              sourceVideo={workspace?.project.thumb ?? project?.thumb ?? ""}
+            />
           </div>
-          <span className="text-2xl md:text-3xl font-black tracking-[-0.05em] uppercase">FinCap</span>
         </div>
-
-        <button
-          onClick={onBack}
-          className="inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-[10px] font-black uppercase tracking-[0.3em] text-white/70 transition-all hover:border-white/30 hover:text-white"
-        >
-          <ArrowLeft size={14} />
-          Back
-        </button>
-      </nav>
-
-      <main className="relative z-10 flex-1 min-h-0">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.98 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-          className="glass video-glow flex h-full flex-col items-center justify-center rounded-3xl border border-white/[0.04] md:rounded-[48px]"
-        >
-          <div className="text-center text-2xl font-black tracking-[-0.04em] uppercase md:text-4xl">
-            Editor Placeholder
-          </div>
-          <div className="mt-5 text-center">
-            <div className="text-base font-bold tracking-tight text-white/80 md:text-xl">
-              {project?.name ?? "Untitled Project"}
-            </div>
-            <div className="mt-2 text-[10px] font-mono uppercase tracking-[0.28em] text-white/25">
-              {project?.meta ?? "No Project Selected"}
-            </div>
-          </div>
-        </motion.div>
-      </main>
+      </div>
     </div>
   );
 }

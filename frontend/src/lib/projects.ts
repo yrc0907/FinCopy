@@ -19,6 +19,21 @@ const extractBackendError = async (response: Response) => {
   }
 };
 
+const extractBackendErrorText = (status: number, text: string) => {
+  const fallback = `HTTP ${status}`;
+
+  if (!text) {
+    return fallback;
+  }
+
+  try {
+    const parsed = JSON.parse(text) as { detail?: string; message?: string };
+    return parsed.detail || parsed.message || fallback;
+  } catch {
+    return text.length > 160 ? `${text.slice(0, 157)}...` : text;
+  }
+};
+
 export const fetchProjects = async () => {
   await ensureBackendReady();
   const response = await fetch(buildApiUrl("/api/projects"));
@@ -31,21 +46,44 @@ export const fetchProjects = async () => {
   return Array.isArray(data.projects) ? data.projects : [];
 };
 
-export const uploadProjectVideo = async (file: File) => {
+export const uploadProjectVideo = async (
+  file: File,
+  onProgress?: (progress: number) => void,
+) => {
   await ensureBackendReady();
-  const formData = new FormData();
-  formData.append("file", file);
 
-  const response = await fetch(buildApiUrl("/api/projects/upload"), {
-    method: "POST",
-    body: formData,
+  return await new Promise<ProjectItem>((resolve, reject) => {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    const request = new XMLHttpRequest();
+    request.open("POST", buildApiUrl("/api/projects/upload"));
+
+    request.upload.onprogress = (event) => {
+      if (!event.lengthComputable || !onProgress || event.total <= 0) {
+        return;
+      }
+
+      const progress = Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      onProgress(progress);
+    };
+
+    request.onerror = () => {
+      reject(new Error("Network error."));
+    };
+
+    request.onload = () => {
+      if (request.status >= 200 && request.status < 300) {
+        onProgress?.(100);
+        resolve(JSON.parse(request.responseText) as ProjectItem);
+        return;
+      }
+
+      reject(new Error(extractBackendErrorText(request.status, request.responseText)));
+    };
+
+    request.send(formData);
   });
-
-  if (!response.ok) {
-    throw new Error(await extractBackendError(response));
-  }
-
-  return (await response.json()) as ProjectItem;
 };
 
 export const renameProjectRequest = async (projectId: string, name: string) => {

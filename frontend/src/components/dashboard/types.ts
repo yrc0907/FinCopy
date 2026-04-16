@@ -4,12 +4,19 @@ export type DashboardShellProps = {
   onOpenSettings: () => void;
   projects: ProjectItem[];
   projectsReady: boolean;
+  uploadState: DashboardUploadState;
   onUploadVideo: (file: File) => void | Promise<void>;
   onOpenProject: (projectId: string) => void;
   onRenameProject: (projectId: string, nextName: string) => void | Promise<void>;
   onMoveProjectsToTrash: (projectIds: string[]) => void | Promise<void>;
   onRestoreProjects: (projectIds: string[]) => void | Promise<void>;
   onDeleteProjectsForever: (projectIds: string[]) => void | Promise<void>;
+};
+
+export type DashboardUploadState = {
+  status: "idle" | "uploading";
+  fileName: string;
+  progress: number;
 };
 
 export type SortMode = "newest" | "oldest" | "name-asc" | "name-desc";

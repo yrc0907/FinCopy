@@ -3,6 +3,8 @@ import react from "@vitejs/plugin-react";
 import path from "path"
 import tailwindcss from "@tailwindcss/vite"
 const host = process.env.TAURI_DEV_HOST;
+const frontendPort = Number(process.env.FINCAP_FRONTEND_PORT ?? 1420);
+const hmrPort = Number(process.env.FINCAP_FRONTEND_HMR_PORT ?? frontendPort + 1);
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
@@ -16,16 +18,16 @@ export default defineConfig(async () => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
-  // 2. tauri expects a fixed port, fail if that port is not available
+  // 2. prefer the configured port, but allow Vite to move when launched directly
   server: {
-    port: 1420,
-    strictPort: true,
+    port: frontendPort,
+    strictPort: false,
     host: host || false,
     hmr: host
       ? {
         protocol: "ws",
         host,
-        port: 1421,
+        port: hmrPort,
       }
       : undefined,
     watch: {

@@ -9,13 +9,19 @@ import edge_tts
 from fastapi import FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from platformdirs import user_data_dir
 from pydantic import BaseModel, Field
 
+from storage_paths import (
+    resolve_app_data_dir,
+    resolve_database_path,
+    resolve_videos_dir,
+)
+from workspace_api import create_workspace_router, init_workspace_database
+
 DEFAULT_TEST_TEXT = "This is a test from FinCap."
-APP_DATA_DIR = Path(user_data_dir("FinCap", "FinCap"))
-VIDEOS_DIR = APP_DATA_DIR / "videos"
-DATABASE_PATH = APP_DATA_DIR / "fincap.sqlite3"
+APP_DATA_DIR = resolve_app_data_dir()
+VIDEOS_DIR = resolve_videos_dir(APP_DATA_DIR)
+DATABASE_PATH = resolve_database_path(APP_DATA_DIR)
 
 APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
 VIDEOS_DIR.mkdir(parents=True, exist_ok=True)
@@ -109,6 +115,7 @@ def init_database() -> None:
             )
             """
         )
+        init_workspace_database(connection)
 
         count = connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
 
@@ -254,7 +261,9 @@ async def upload_project(request: Request, file: UploadFile = File(...)) -> dict
 
 @app.patch("/api/projects/{project_id}/rename")
 async def rename_project(
-    project_id: str, payload: RenameProjectRequest, request: Request
+    project_id: str,
+    payload: RenameProjectRequest,
+    request: Request,
 ) -> dict[str, object]:
     connection = get_db_connection()
 
@@ -363,3 +372,13 @@ async def synthesize_tts(payload: TtsRequest) -> Response:
         media_type="audio/mpeg",
         headers={"Cache-Control": "no-store"},
     )
+
+
+app.include_router(
+    create_workspace_router(
+        get_db_connection=get_db_connection,
+        fetch_project_or_404=fetch_project_or_404,
+        serialize_project=serialize_project,
+        videos_dir=VIDEOS_DIR,
+    )
+)

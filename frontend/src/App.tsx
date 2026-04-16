@@ -15,10 +15,17 @@ import {
 import { loadStoredSettings, persistSettings, withIdleStatus } from "./lib/settings";
 import type { ProjectItem } from "./types/project";
 import type { SystemConfig } from "./types/settings";
+import type { DashboardUploadState } from "./components/dashboard/types";
 import "./index.css";
 
 const cloneSettings = (settings: SystemConfig): SystemConfig =>
   JSON.parse(JSON.stringify(settings)) as SystemConfig;
+
+const IDLE_UPLOAD_STATE: DashboardUploadState = {
+  status: "idle",
+  fileName: "",
+  progress: 0,
+};
 
 function App() {
   const [showSettings, setShowSettings] = useState(false);
@@ -28,6 +35,7 @@ function App() {
   const [projectsReady, setProjectsReady] = useState(false);
   const [currentView, setCurrentView] = useState<"home" | "workspace">("home");
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [uploadState, setUploadState] = useState<DashboardUploadState>(IDLE_UPLOAD_STATE);
 
   useEffect(() => {
     persistSettings(settings);
@@ -95,13 +103,25 @@ function App() {
   };
 
   const uploadVideo = async (file: File) => {
+    setUploadState({
+      status: "uploading",
+      fileName: file.name,
+      progress: 0,
+    });
+
     try {
-      const nextProject = await uploadProjectVideo(file);
+      const nextProject = await uploadProjectVideo(file, (progress) => {
+        setUploadState((prev) =>
+          prev.status === "uploading" ? { ...prev, progress } : prev,
+        );
+      });
       setProjects((prev) => [nextProject, ...prev]);
       setActiveProjectId(nextProject.id);
       setCurrentView("workspace");
+      setUploadState(IDLE_UPLOAD_STATE);
       toast.success("Project created.");
     } catch (error) {
+      setUploadState(IDLE_UPLOAD_STATE);
       const message = error instanceof Error ? error.message : "Unable to upload video.";
       toast.error(`Upload failed: ${message}`);
     }
@@ -207,6 +227,7 @@ function App() {
           onOpenSettings={openSettings}
           projects={projects}
           projectsReady={projectsReady}
+          uploadState={uploadState}
           onUploadVideo={uploadVideo}
           onOpenProject={openProject}
           onRenameProject={renameProject}
@@ -215,7 +236,11 @@ function App() {
           onDeleteProjectsForever={permanentlyDeleteProjects}
         />
       ) : (
-        <ProjectWorkspace project={activeProject} onBack={returnHome} />
+        <ProjectWorkspace
+          project={activeProject}
+          settings={settings}
+          onBack={returnHome}
+        />
       )}
 
       <SettingsModal

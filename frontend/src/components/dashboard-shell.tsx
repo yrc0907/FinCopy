@@ -1,6 +1,12 @@
-import { type ChangeEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { motion } from "framer-motion";
-import { Activity, Command, Maximize2, Play, Settings, Upload } from "lucide-react";
+import {
+  type ChangeEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { Activity, Command, Settings } from "lucide-react";
 
 import {
   AlertDialog,
@@ -23,12 +29,20 @@ import type {
   ThumbnailRatioMode,
 } from "./dashboard/types";
 import { sortProjects } from "./dashboard/utils";
+import { DashboardUploadHeroCard } from "./dashboard/upload-hero-card";
 import type { ProjectItem } from "../types/project";
+
+const isFileDrag = (types: readonly string[] | DOMStringList | undefined) =>
+  Array.from(types ?? []).includes("Files");
+
+const getDroppedVideoFile = (fileList: FileList | null) =>
+  Array.from(fileList ?? []).find((file) => file.type.startsWith("video/")) ?? null;
 
 export function DashboardShell({
   onOpenSettings,
   projects,
   projectsReady,
+  uploadState,
   onUploadVideo,
   onOpenProject,
   onRenameProject,
@@ -54,6 +68,9 @@ export function DashboardShell({
   const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+  const [isDragActive, setIsDragActive] = useState(false);
+  const isUploading = uploadState.status === "uploading";
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -147,6 +164,10 @@ export function DashboardShell({
   };
 
   const openFilePicker = () => {
+    if (isUploading) {
+      return;
+    }
+
     fileInputRef.current?.click();
   };
 
@@ -157,8 +178,67 @@ export function DashboardShell({
       return;
     }
 
+    if (isUploading) {
+      event.target.value = "";
+      return;
+    }
+
     void onUploadVideo(file);
     event.target.value = "";
+  };
+
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (isUploading || !isFileDrag(event.dataTransfer?.types)) {
+      return;
+    }
+
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragActive(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (isUploading || !isFileDrag(event.dataTransfer?.types)) {
+      return;
+    }
+
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+
+    if (!isDragActive) {
+      setIsDragActive(true);
+    }
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (isUploading || !isFileDrag(event.dataTransfer?.types)) {
+      return;
+    }
+
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+
+    if (dragDepthRef.current === 0) {
+      setIsDragActive(false);
+    }
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (isUploading) {
+      return;
+    }
+
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragActive(false);
+
+    const file = getDroppedVideoFile(event.dataTransfer?.files ?? null);
+
+    if (!file) {
+      return;
+    }
+
+    void onUploadVideo(file);
   };
 
   const openBrowserModal = (mode: Exclude<BrowserModalMode, null>) => {
@@ -267,73 +347,15 @@ export function DashboardShell({
 
       <main className="flex-1 flex flex-col md:flex-row gap-0 relative z-10 min-h-0">
         <div className="flex-1 flex flex-col min-h-0 md:pr-12 mb-8 md:mb-0">
-          <motion.div
-            className="flex-1 glass rounded-3xl md:rounded-[48px] relative group overflow-hidden video-glow border-white/[0.03]"
-            initial={{ opacity: 0, scale: 0.98 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
-          >
-            <div className="scan-line pointer-events-none" />
-
-            <div className="absolute inset-0 flex flex-col items-center justify-center p-4">
-              <motion.button
-                onClick={openFilePicker}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-                className="flex flex-col items-center gap-6 md:gap-8 group/btn relative"
-              >
-                <div className="absolute -inset-10 bg-white/5 rounded-full blur-3xl opacity-0 group-hover/btn:opacity-100 transition-opacity duration-700" />
-
-                <div className="w-16 h-16 md:w-24 md:h-24 rounded-2xl md:rounded-[36px] bg-white text-black flex items-center justify-center shadow-[0_0_40px_rgba(255,255,255,0.2)] group-hover/btn:shadow-[0_0_100px_rgba(255,255,255,0.5)] group-hover/btn:rotate-12 transition-all duration-1000 ease-[0.16,1,0.3,1] relative z-10">
-                  <Upload size={24} strokeWidth={2.5} className="md:hidden" />
-                  <Upload
-                    size={32}
-                    strokeWidth={2.5}
-                    className="hidden md:block group-hover/btn:scale-125 transition-transform duration-500"
-                  />
-                </div>
-                <div className="text-center space-y-2 md:space-y-3 relative z-10">
-                  <h2 className="text-lg md:text-xl font-black tracking-[-0.02em] uppercase group-hover/btn:tracking-[0.1em] transition-all duration-700">
-                    Initialize Project
-                  </h2>
-                  <p className="text-[8px] md:text-[10px] font-mono text-white/20 tracking-[0.3em] uppercase">
-                    Drop RAW Footage
-                  </p>
-                </div>
-              </motion.button>
-            </div>
-
-            <div className="absolute top-6 left-6 md:top-10 md:left-10 flex flex-col gap-3 md:gap-4">
-              <div className="flex gap-2 md:gap-3">
-                <div className="px-3 py-1.5 md:px-4 md:py-2 bg-white text-black rounded-lg md:rounded-xl text-[8px] md:text-[10px] font-black tracking-widest uppercase">
-                  Idle
-                </div>
-                <div className="px-3 py-1.5 md:px-4 md:py-2 bg-white/5 backdrop-blur-md border border-white/10 rounded-lg md:rounded-xl text-[8px] md:text-[10px] font-mono text-white/30 tracking-tight">
-                  00:00:00:00
-                </div>
-              </div>
-            </div>
-
-            <div className="absolute bottom-8 left-8 right-8 flex items-center justify-between">
-              <div className="hidden sm:flex gap-4">
-                <div className="flex flex-col">
-                  <span className="text-[8px] md:text-[9px] font-black text-white/10 uppercase tracking-widest">
-                    Resolution
-                  </span>
-                  <span className="text-[10px] md:text-xs font-bold text-white/40">----</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3 md:gap-5">
-                <button className="w-10 h-10 md:w-14 md:h-14 rounded-xl md:rounded-2xl bg-white/5 hover:bg-white/10 flex items-center justify-center backdrop-blur-md border border-white/10 transition-all group/play">
-                  <Play size={20} className="text-white/20 group-hover/play:text-white fill-current transition-colors" />
-                </button>
-                <button className="w-10 h-10 md:w-14 md:h-14 rounded-xl md:rounded-2xl bg-white/5 hover:bg-white/10 flex items-center justify-center backdrop-blur-md border border-white/10 transition-all group/max">
-                  <Maximize2 size={18} className="text-white/20 group-hover/max:text-white transition-colors" />
-                </button>
-              </div>
-            </div>
-          </motion.div>
+          <DashboardUploadHeroCard
+            uploadState={uploadState}
+            isDragActive={isDragActive}
+            onOpenFilePicker={openFilePicker}
+            onDragEnter={handleDragEnter}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+          />
         </div>
 
         <div
@@ -407,6 +429,7 @@ export function DashboardShell({
         type="file"
         accept="video/*"
         className="hidden"
+        disabled={isUploading}
         onChange={handleFileChange}
       />
 

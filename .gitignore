@@ -1,0 +1,48 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+*.swp
+*.swo
+
+# Workspace tooling
+.superpowers/
+docs/
+
+# Python
+.pytest_cache/
+*.pyc
+*.pyo
+*.pyd
+__pycache__/
+.coverage
+
+# Backend local artifacts
+backend/.venv/
+backend/__pycache__/
+backend/.pyinstaller/
+backend/.backend.stdout.log
+backend/.backend.stderr.log
+backend/ingest-debug/
+backend/*.mp4
+backend/*.mov
+backend/*.mkv
+backend/*.avi
+
+# Frontend local artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/.frontend.stdout.log
+frontend/.frontend.stderr.log
+frontend/.dev.dynamic.stdout.log
+frontend/.dev.dynamic.stderr.log
+frontend/node_modules/.vite/
+frontend/node_modules/.vite-temp/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
