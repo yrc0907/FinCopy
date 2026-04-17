@@ -15,6 +15,29 @@ export type WorkspaceSplitItem = {
   image?: string;
 };
 
+export type WorkspaceRegion = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export type WorkspaceProcessingRuntime = {
+  cudaAvailable: boolean;
+  activeDevice: string;
+  warning: string;
+  ocrEngine: string;
+  asrEngine: string;
+};
+
+export type WorkspaceProcessing = {
+  ocrEnabled: boolean;
+  asrEnabled: boolean;
+  preferCuda: boolean;
+  ocrRegion: WorkspaceRegion;
+  runtime: WorkspaceProcessingRuntime;
+};
+
 export type WorkspaceDraft = {
   visualSummary: string;
   characters?: string;
@@ -25,6 +48,7 @@ export type WorkspaceDraft = {
   style: string;
   camera: string;
   cameraMotion?: string;
+  lighting?: string;
   emotion?: string;
   keyObjects?: string;
   ocrText?: string;
@@ -34,9 +58,26 @@ export type WorkspaceDraft = {
   videoPrompt: string;
   imagePrompt: string;
   splitPrompt: string;
+  scenePrompt: string;
+  motionPrompt: string;
+  negativePrompt: string;
   rewrittenCopy: string;
   characterPrompt: string;
 };
+
+export type SceneDraftPatchPayload = Partial<
+  Pick<
+    WorkspaceDraft,
+    | "videoPrompt"
+    | "imagePrompt"
+    | "splitPrompt"
+    | "scenePrompt"
+    | "motionPrompt"
+    | "negativePrompt"
+    | "rewrittenCopy"
+    | "characterPrompt"
+  >
+>;
 
 export type WorkspaceScene = {
   id: string;
@@ -46,9 +87,17 @@ export type WorkspaceScene = {
   firstFrame: string;
   lastFrame: string;
   videoFrame: string;
+  clipVideo: string;
   videoPrompt: string;
   imagePrompt: string;
   splitPrompt: string;
+  scenePrompt: string;
+  motionPrompt: string;
+  negativePrompt: string;
+  ocrText: string;
+  asrText: string;
+  audioRhythm: string;
+  audioMood: string;
   references: WorkspaceReference[];
   splitItems: WorkspaceSplitItem[];
   draft: WorkspaceDraft | null;
@@ -70,36 +119,12 @@ export type GenerationTask = {
   updatedAt: number;
 };
 
-export type StoryBeat = {
-  id: string;
-  title: string;
-  startSeconds: number;
-  endSeconds: number;
-  sceneIds: string[];
-  summary: string;
-  characters: string;
-  setting: string;
-  emotion: string;
-  asrText: string;
-  ocrText: string;
-  mergeConfidence: number;
-  relationType: string;
-};
-
-export type StorySummary = {
-  title: string;
-  hook: string;
-  summary: string;
-  beats: string[];
-};
-
 export type WorkspacePayload = {
   project: ProjectItem;
   workflow: WorkspaceWorkflow;
+  processing: WorkspaceProcessing;
   scenes: WorkspaceScene[];
   generationTasks: GenerationTask[];
-  storyBeats: StoryBeat[];
-  story: StorySummary;
 };
 
 export type WorkspaceIngestStatus = {
@@ -120,3 +145,5 @@ export type GenerationTaskPayload = {
   sceneIds: string[];
   provider: string;
 };
+
+export type WorkspaceProcessingPayload = Omit<WorkspaceProcessing, "runtime">;

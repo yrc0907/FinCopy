@@ -21,6 +21,7 @@ type ProjectWorkspaceToolbarProps = {
   workflow: WorkspaceWorkflow | null;
   runningAction: WorkspaceActionId | null;
   characterPrompt: string;
+  showCharacterPrompt: boolean;
   onCharacterPromptChange: (value: string) => void;
   onAction: (actionId: WorkspaceActionId) => void;
   onBack: () => void;
@@ -47,6 +48,7 @@ export function ProjectWorkspaceToolbar({
   workflow,
   runningAction,
   characterPrompt,
+  showCharacterPrompt,
   onCharacterPromptChange,
   onAction,
   onBack,
@@ -100,43 +102,69 @@ export function ProjectWorkspaceToolbar({
           </Button>
         </div>
 
-        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_auto]">
-          <div className="rounded-[28px] border border-white/5 bg-white/[0.02] p-4">
-            <div className="text-[10px] font-black uppercase tracking-[0.3em] text-white/25">
-              Character Prompt
+        {showCharacterPrompt ? (
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_auto]">
+            <div className="rounded-[28px] border border-white/5 bg-white/[0.02] p-4">
+              <div className="text-[10px] font-black uppercase tracking-[0.3em] text-white/25">
+                Character Prompt
+              </div>
+              <input
+                value={characterPrompt}
+                onChange={(event) => onCharacterPromptChange(event.target.value)}
+                placeholder="A new protagonist with the same shot rhythm"
+                className="mt-3 h-12 w-full rounded-2xl border border-white/10 bg-black/30 px-4 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:border-white/20"
+              />
             </div>
-            <input
-              value={characterPrompt}
-              onChange={(event) => onCharacterPromptChange(event.target.value)}
-              placeholder="A new protagonist with the same shot rhythm"
-              className="mt-3 h-12 w-full rounded-2xl border border-white/10 bg-black/30 px-4 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:border-white/20"
+
+            <ActionGroup
+              actions={actions}
+              runningAction={runningAction}
+              onAction={onAction}
             />
           </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {actions.map((action) => {
-              const Icon = action.icon;
-              const isRunning = runningAction === action.id;
-
-              return (
-                <Button
-                  key={action.id}
-                  size="sm"
-                  disabled={action.disabled}
-                  onClick={() => onAction(action.id)}
-                  className={cn(
-                    "h-11 rounded-2xl border border-white/5 px-5 text-[13px] font-bold shadow-2xl transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-40",
-                    actionToneClass[action.tone ?? "default"],
-                  )}
-                >
-                  <Icon className="mr-2 size-4" />
-                  {isRunning ? "Running" : action.label}
-                </Button>
-              );
-            })}
-          </div>
-        </div>
+        ) : (
+          <ActionGroup
+            actions={actions}
+            runningAction={runningAction}
+            onAction={onAction}
+          />
+        )}
       </div>
+    </div>
+  );
+}
+
+function ActionGroup({
+  actions,
+  runningAction,
+  onAction,
+}: {
+  actions: WorkspaceActionState[];
+  runningAction: WorkspaceActionId | null;
+  onAction: (actionId: WorkspaceActionId) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2.5">
+      {actions.map((action) => {
+        const Icon = action.icon;
+        const isRunning = runningAction === action.id;
+
+        return (
+          <Button
+            key={action.id}
+            size="sm"
+            disabled={action.disabled}
+            onClick={() => onAction(action.id)}
+            className={cn(
+              "h-11 rounded-2xl border border-white/5 px-5 text-[13px] font-bold shadow-2xl transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-40",
+              actionToneClass[action.tone ?? "default"],
+            )}
+          >
+            <Icon className="mr-2 size-4" />
+            {isRunning ? "Running" : action.label}
+          </Button>
+        );
+      })}
     </div>
   );
 }

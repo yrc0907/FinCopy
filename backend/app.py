@@ -16,7 +16,10 @@ from storage_paths import (
     resolve_database_path,
     resolve_videos_dir,
 )
+from workspace_processing import init_workspace_processing_database
+from workspace_processing_router import create_workspace_processing_router
 from workspace_api import create_workspace_router, init_workspace_database
+from workspace_scene_draft_router import create_workspace_scene_draft_router
 
 DEFAULT_TEST_TEXT = "This is a test from FinCap."
 APP_DATA_DIR = resolve_app_data_dir()
@@ -116,6 +119,7 @@ def init_database() -> None:
             """
         )
         init_workspace_database(connection)
+        init_workspace_processing_database(connection)
 
         count = connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
 
@@ -380,5 +384,20 @@ app.include_router(
         fetch_project_or_404=fetch_project_or_404,
         serialize_project=serialize_project,
         videos_dir=VIDEOS_DIR,
+    )
+)
+app.include_router(
+    create_workspace_scene_draft_router(
+        get_db_connection=get_db_connection,
+        fetch_project_or_404=fetch_project_or_404,
+        serialize_project=serialize_project,
+    )
+)
+app.include_router(
+    create_workspace_processing_router(
+        get_db_connection=get_db_connection,
+        fetch_project_or_404=fetch_project_or_404,
+        serialize_project=serialize_project,
+        _videos_dir=VIDEOS_DIR,
     )
 )
