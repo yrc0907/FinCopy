@@ -12,6 +12,7 @@ from model_pipeline import (
     parse_json_object,
     post_chat_completion,
 )
+from workspace_processing import get_processing_runtime, load_processing_settings
 from video_pipeline import analyze_audio_segment, detect_scene_ocr, transcribe_scene_audio
 
 SerializeProject = Callable[[sqlite3.Row, Request], dict[str, Any]]
@@ -26,6 +27,7 @@ ANALYSIS_FIELDS = [
     "style",
     "camera",
     "cameraMotion",
+    "lighting",
     "emotion",
     "keyObjects",
     "ocrText",
@@ -37,6 +39,9 @@ PROMPT_FIELDS = ANALYSIS_FIELDS + [
     "videoPrompt",
     "imagePrompt",
     "splitPrompt",
+    "scenePrompt",
+    "motionPrompt",
+    "negativePrompt",
     "rewrittenCopy",
     "characterPrompt",
 ]
@@ -72,6 +77,7 @@ def serialize_draft(row: sqlite3.Row | None) -> dict[str, str] | None:
         "style": row["style"],
         "camera": row["camera"],
         "cameraMotion": row["camera_motion"],
+        "lighting": row["lighting"],
         "emotion": row["emotion"],
         "keyObjects": row["key_objects"],
         "ocrText": row["ocr_text"],
@@ -81,6 +87,9 @@ def serialize_draft(row: sqlite3.Row | None) -> dict[str, str] | None:
         "videoPrompt": row["video_prompt"],
         "imagePrompt": row["image_prompt"],
         "splitPrompt": row["split_prompt"],
+        "scenePrompt": row["scene_prompt"],
+        "motionPrompt": row["motion_prompt"],
+        "negativePrompt": row["negative_prompt"],
         "rewrittenCopy": row["rewritten_copy"],
         "characterPrompt": row["character_prompt"],
     }
@@ -105,6 +114,7 @@ def serialize_scene(
     first_frame = build_workspace_media_url(request, project_id, scene_row["first_frame"])
     last_frame = build_workspace_media_url(request, project_id, scene_row["last_frame"])
     video_frame = build_workspace_media_url(request, project_id, scene_row["video_frame"])
+    clip_video = build_workspace_media_url(request, project_id, scene_row["clip_file"])
 
     return {
         "id": scene_row["id"],
@@ -114,9 +124,17 @@ def serialize_scene(
         "firstFrame": first_frame,
         "lastFrame": last_frame,
         "videoFrame": video_frame,
+        "clipVideo": clip_video,
         "videoPrompt": draft["videoPrompt"] if draft else "",
         "imagePrompt": draft["imagePrompt"] if draft else "",
         "splitPrompt": draft["splitPrompt"] if draft else "",
+        "scenePrompt": draft["scenePrompt"] if draft else "",
+        "motionPrompt": draft["motionPrompt"] if draft else "",
+        "negativePrompt": draft["negativePrompt"] if draft else "",
+        "ocrText": scene_row["ocr_text"],
+        "asrText": scene_row["asr_text"],
+        "audioRhythm": scene_row["audio_rhythm"],
+        "audioMood": scene_row["audio_mood"],
         "references": [
             {"id": f"{scene_row['id']}-first", "label": "First Frame", "image": first_frame},
             {"id": f"{scene_row['id']}-last", "label": "Last Frame", "image": last_frame},
@@ -170,62 +188,6 @@ def load_task_rows(connection: sqlite3.Connection, project_id: str) -> list[sqli
     ).fetchall()
 
 
-def load_story_beat_rows(connection: sqlite3.Connection, project_id: str) -> list[sqlite3.Row]:
-    return connection.execute(
-        """
-        SELECT * FROM story_beats
-        WHERE project_id = ?
-        ORDER BY beat_index ASC
-        """,
-        (project_id,),
-    ).fetchall()
-
-
-def load_project_story_row(connection: sqlite3.Connection, project_id: str) -> sqlite3.Row | None:
-    return connection.execute(
-        """
-        SELECT * FROM project_stories
-        WHERE project_id = ?
-        """,
-        (project_id,),
-    ).fetchone()
-
-
-def serialize_story_beat(row: sqlite3.Row) -> dict[str, Any]:
-    return {
-        "id": row["id"],
-        "title": row["title"],
-        "startSeconds": row["start_seconds"],
-        "endSeconds": row["end_seconds"],
-        "sceneIds": json.loads(row["scene_ids_json"]),
-        "summary": row["summary"],
-        "characters": row["characters"],
-        "setting": row["setting"],
-        "emotion": row["emotion"],
-        "asrText": row["asr_text"],
-        "ocrText": row["ocr_text"],
-        "mergeConfidence": row["merge_confidence"],
-        "relationType": row["relation_type"],
-    }
-
-
-def serialize_story(row: sqlite3.Row | None) -> dict[str, Any]:
-    if row is None:
-        return {
-            "title": "Untitled Story",
-            "hook": "",
-            "summary": "",
-            "beats": [],
-        }
-
-    return {
-        "title": row["title"],
-        "hook": row["hook"],
-        "summary": row["summary"],
-        "beats": json.loads(row["beats_json"]),
-    }
-
-
 def build_workspace_payload(
     connection: sqlite3.Connection,
     request: Request,
@@ -235,12 +197,12 @@ def build_workspace_payload(
     scene_rows = load_scene_rows(connection, project_row["id"])
     draft_map = load_draft_map(connection, project_row["id"])
     task_rows = load_task_rows(connection, project_row["id"])
-    story_beat_rows = load_story_beat_rows(connection, project_row["id"])
-    story_row = load_project_story_row(connection, project_row["id"])
     task_map: dict[str, sqlite3.Row] = {}
 
     for task_row in task_rows:
         task_map.setdefault(task_row["scene_id"], task_row)
+
+    processing_settings = load_processing_settings(connection, project_row["id"])
 
     return {
         "project": serialize_project(project_row, request),
@@ -248,6 +210,10 @@ def build_workspace_payload(
             "ingestStatus": project_row["ingest_status"],
             "analysisStatus": project_row["analysis_status"],
             "generationStatus": project_row["generation_status"],
+        },
+        "processing": {
+            **processing_settings,
+            "runtime": get_processing_runtime(bool(processing_settings["preferCuda"])),
         },
         "scenes": [
             serialize_scene(
@@ -260,8 +226,6 @@ def build_workspace_payload(
             for scene_row in scene_rows
         ],
         "generationTasks": [serialize_task(row) for row in task_rows],
-        "storyBeats": [serialize_story_beat(row) for row in story_beat_rows],
-        "story": serialize_story(story_row),
     }
 
 
@@ -286,17 +250,35 @@ def analyze_scene(
         workspace_dir / str(scene_row["video_frame"]),
         workspace_dir / str(scene_row["last_frame"]),
     ]
-    ocr_text = detect_scene_ocr(frame_paths)
-    asr_text = transcribe_scene_audio(
-        video_path,
-        float(scene_row["start_seconds"]),
-        float(scene_row["end_seconds"]),
-    )
-    audio = analyze_audio_segment(
-        video_path,
-        float(scene_row["start_seconds"]),
-        float(scene_row["end_seconds"]),
-    )
+    processing_runtime = get_processing_runtime(True)
+    ocr_text = str(scene_row["ocr_text"] or "").strip()
+    asr_text = str(scene_row["asr_text"] or "").strip()
+    audio = {
+        "audioRhythm": str(scene_row["audio_rhythm"] or "").strip(),
+        "audioMood": str(scene_row["audio_mood"] or "").strip(),
+    }
+
+    if not ocr_text:
+        ocr_text = detect_scene_ocr(
+            frame_paths,
+            ocr_region=None,
+            prefer_cuda=processing_runtime["activeDevice"] == "cuda",
+        )
+
+    if not asr_text:
+        asr_text = transcribe_scene_audio(
+            video_path,
+            float(scene_row["start_seconds"]),
+            float(scene_row["end_seconds"]),
+            prefer_cuda=processing_runtime["activeDevice"] == "cuda",
+        )
+
+    if not audio["audioRhythm"] or not audio["audioMood"]:
+        audio = analyze_audio_segment(
+            video_path,
+            float(scene_row["start_seconds"]),
+            float(scene_row["end_seconds"]),
+        )
     fallback = fallback_scene_analysis(
         scene_row["title"],
         scene_row["start_seconds"],
@@ -323,8 +305,8 @@ def analyze_scene(
                     "role": "system",
                     "content": (
                         "Return JSON only with keys: visualSummary, characters, subject, setting, action, "
-                        "composition, style, camera, cameraMotion, emotion, keyObjects, ocrText, asrText, "
-                        "audioRhythm, audioMood."
+                        "composition, style, camera, cameraMotion, lighting, emotion, keyObjects, "
+                        "ocrText, asrText, audioRhythm, audioMood."
                     ),
                 },
                 {
@@ -388,8 +370,9 @@ def compose_scene_draft(
                     "role": "system",
                     "content": (
                         "Return JSON only with keys: visualSummary, characters, subject, setting, action, "
-                        "composition, style, camera, cameraMotion, emotion, keyObjects, ocrText, asrText, "
-                        "audioRhythm, audioMood, videoPrompt, imagePrompt, splitPrompt, rewrittenCopy, characterPrompt."
+                        "composition, style, camera, cameraMotion, lighting, emotion, keyObjects, "
+                        "ocrText, asrText, audioRhythm, audioMood, videoPrompt, imagePrompt, splitPrompt, "
+                        "scenePrompt, motionPrompt, negativePrompt, rewrittenCopy, characterPrompt."
                     ),
                 },
                 {

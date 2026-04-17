@@ -38,6 +38,7 @@ def fallback_scene_analysis(scene_title: str, start: float, end: float) -> dict[
         "style": "AI short video",
         "camera": "stable camera move",
         "cameraMotion": "gentle motion pending review",
+        "lighting": "soft studio key light",
         "emotion": "neutral",
         "keyObjects": "key objects pending review",
         "ocrText": "",
@@ -66,6 +67,9 @@ def fallback_scene_draft(
             f"Reference frame recreation with {character_prompt}, preserve the same "
             "lighting and environment."
         ),
+        "scenePrompt": "preserve the original setting, props, and commercial atmosphere",
+        "motionPrompt": "preserve the original camera rhythm with smooth cinematic movement",
+        "negativePrompt": "no distorted anatomy, no extra limbs, no blurry details, no broken text",
         "splitPrompt": (
             f"Storyboard the original beat structure while swapping the main role to "
             f"{character_prompt}."

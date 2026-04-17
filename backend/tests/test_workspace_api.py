@@ -74,6 +74,7 @@ def test_ingest_project_video_creates_workspace_scenes(monkeypatch, tmp_path):
             "firstFrame": "scene-001-first.jpg",
             "lastFrame": "scene-001-last.jpg",
             "videoFrame": "scene-001-mid.jpg",
+            "clipFile": "scene-001-clip.mp4",
         },
     )
     monkeypatch.setattr(
@@ -92,8 +93,9 @@ def test_ingest_project_video_creates_workspace_scenes(monkeypatch, tmp_path):
     assert payload["scenes"][0]["title"] == "Scene 1"
     assert payload["scenes"][0]["status"] == "ready"
     assert "/media/workspaces/project-video/scene-001-first.jpg" in payload["scenes"][0]["firstFrame"]
-    assert payload["storyBeats"] == []
-    assert payload["story"]["title"] == "Untitled Story"
+    assert "/media/workspaces/project-video/scene-001-clip.mp4" in payload["scenes"][0]["clipVideo"]
+    assert "storyBeats" not in payload
+    assert "story" not in payload
 
 
 def test_ingest_uses_detected_shot_intervals(monkeypatch, tmp_path):
@@ -118,6 +120,7 @@ def test_ingest_uses_detected_shot_intervals(monkeypatch, tmp_path):
             "firstFrame": "scene-001-first.jpg",
             "lastFrame": "scene-001-last.jpg",
             "videoFrame": "scene-001-mid.jpg",
+            "clipFile": "scene-001-clip.mp4",
         },
     )
 
@@ -150,6 +153,7 @@ def test_generate_drafts_and_generation_tasks(monkeypatch, tmp_path):
             "firstFrame": "scene-001-first.jpg",
             "lastFrame": "scene-001-last.jpg",
             "videoFrame": "scene-001-mid.jpg",
+            "clipFile": "scene-001-clip.mp4",
         },
     )
     monkeypatch.setattr(
@@ -178,8 +182,18 @@ def test_generate_drafts_and_generation_tasks(monkeypatch, tmp_path):
     assert "ocrText" in scene["draft"]
     assert "asrText" in scene["draft"]
     assert "audioRhythm" in scene["draft"]
-    assert draft_response.json()["storyBeats"]
-    assert draft_response.json()["story"]["summary"]
+    assert scene["draft"]["lighting"] == "soft studio key light"
+    assert scene["draft"]["scenePrompt"] == "preserve the original setting, props, and commercial atmosphere"
+    assert (
+        scene["draft"]["motionPrompt"]
+        == "preserve the original camera rhythm with smooth cinematic movement"
+    )
+    assert (
+        scene["draft"]["negativePrompt"]
+        == "no distorted anatomy, no extra limbs, no blurry details, no broken text"
+    )
+    assert "storyBeats" not in draft_response.json()
+    assert "story" not in draft_response.json()
 
     task_response = client.post(
         f"/api/projects/{project_id}/generation-tasks",
@@ -190,10 +204,143 @@ def test_generate_drafts_and_generation_tasks(monkeypatch, tmp_path):
     tasks = task_response.json()["generationTasks"]
     assert len(tasks) == 1
     assert tasks[0]["provider"] == "manual"
-    assert json.loads(tasks[0]["payload"])["videoPrompt"] == scene["draft"]["videoPrompt"]
+    task_payload = json.loads(tasks[0]["payload"])
+    assert task_payload["videoPrompt"] == scene["draft"]["videoPrompt"]
+    assert task_payload["scenePrompt"] == scene["draft"]["scenePrompt"]
+    assert task_payload["motionPrompt"] == scene["draft"]["motionPrompt"]
+    assert task_payload["negativePrompt"] == scene["draft"]["negativePrompt"]
 
 
-def test_workspace_payload_includes_story_beats_and_story(monkeypatch, tmp_path):
+def test_generate_single_scene_draft_updates_only_target_scene(monkeypatch, tmp_path):
+    app_module = load_test_app(monkeypatch, tmp_path)
+    workspace_ingest = importlib.import_module("workspace_ingest")
+    project_id = create_project(app_module)
+
+    monkeypatch.setattr(
+        workspace_ingest,
+        "probe_video",
+        lambda _path: {"duration": 8, "width": 1080, "height": 1920, "frameRate": 30},
+    )
+    monkeypatch.setattr(
+        workspace_ingest,
+        "build_scene_frame_set",
+        lambda *_args: {
+            "firstFrame": "scene-001-first.jpg",
+            "lastFrame": "scene-001-last.jpg",
+            "videoFrame": "scene-001-mid.jpg",
+            "clipFile": "scene-001-clip.mp4",
+        },
+    )
+    monkeypatch.setattr(
+        workspace_ingest,
+        "detect_shot_intervals",
+        lambda _path: [(0.0, 4.0), (4.0, 8.0)],
+    )
+
+    client = TestClient(app_module.app)
+    assert client.post(f"/api/projects/{project_id}/ingest").status_code == 200
+
+    full_draft_response = client.post(
+        f"/api/projects/{project_id}/drafts/generate",
+        json={
+            "characterPrompt": "initial host",
+            "vlmConfig": {"endpoint": "", "key": "", "model": ""},
+            "llmConfig": {"endpoint": "", "key": "", "model": ""},
+        },
+    )
+
+    assert full_draft_response.status_code == 200
+    scenes = full_draft_response.json()["scenes"]
+    target_scene_id = scenes[0]["id"]
+    other_scene_id = scenes[1]["id"]
+
+    rerun_response = client.post(
+        f"/api/projects/{project_id}/scenes/{target_scene_id}/draft",
+        json={
+            "characterPrompt": "alternate hero",
+            "vlmConfig": {"endpoint": "", "key": "", "model": ""},
+            "llmConfig": {"endpoint": "", "key": "", "model": ""},
+        },
+    )
+
+    assert rerun_response.status_code == 200
+    refreshed_scenes = {scene["id"]: scene for scene in rerun_response.json()["scenes"]}
+    assert refreshed_scenes[target_scene_id]["draft"]["characterPrompt"] == "alternate hero"
+    assert "alternate hero" in refreshed_scenes[target_scene_id]["draft"]["videoPrompt"]
+    assert refreshed_scenes[other_scene_id]["draft"]["characterPrompt"] == "initial host"
+    assert "initial host" in refreshed_scenes[other_scene_id]["draft"]["videoPrompt"]
+    assert "storyBeats" not in rerun_response.json()
+    assert "story" not in rerun_response.json()
+
+
+def test_patch_single_scene_draft_persists_prompt_edits(monkeypatch, tmp_path):
+    app_module = load_test_app(monkeypatch, tmp_path)
+    workspace_ingest = importlib.import_module("workspace_ingest")
+    project_id = create_project(app_module)
+
+    monkeypatch.setattr(
+        workspace_ingest,
+        "probe_video",
+        lambda _path: {"duration": 4, "width": 1080, "height": 1920, "frameRate": 30},
+    )
+    monkeypatch.setattr(
+        workspace_ingest,
+        "build_scene_frame_set",
+        lambda *_args: {
+            "firstFrame": "scene-001-first.jpg",
+            "lastFrame": "scene-001-last.jpg",
+            "videoFrame": "scene-001-mid.jpg",
+            "clipFile": "scene-001-clip.mp4",
+        },
+    )
+    monkeypatch.setattr(
+        workspace_ingest,
+        "detect_shot_intervals",
+        lambda _path: [(0.0, 4.0)],
+    )
+
+    client = TestClient(app_module.app)
+    assert client.post(f"/api/projects/{project_id}/ingest").status_code == 200
+
+    draft_response = client.post(
+        f"/api/projects/{project_id}/drafts/generate",
+        json={
+            "characterPrompt": "initial host",
+            "vlmConfig": {"endpoint": "", "key": "", "model": ""},
+            "llmConfig": {"endpoint": "", "key": "", "model": ""},
+        },
+    )
+    assert draft_response.status_code == 200
+    scene = draft_response.json()["scenes"][0]
+
+    task_response = client.post(
+        f"/api/projects/{project_id}/generation-tasks",
+        json={"sceneIds": [scene["id"]], "provider": "manual"},
+    )
+    assert task_response.status_code == 200
+
+    patch_response = client.patch(
+        f"/api/projects/{project_id}/scenes/{scene['id']}/draft",
+        json={
+            "scenePrompt": "updated scene prompt",
+            "characterPrompt": "edited lead",
+            "rewrittenCopy": "edited copy",
+        },
+    )
+
+    assert patch_response.status_code == 200
+    patched_scene = patch_response.json()["scenes"][0]
+    assert patched_scene["draft"]["scenePrompt"] == "updated scene prompt"
+    assert patched_scene["draft"]["characterPrompt"] == "edited lead"
+    assert patched_scene["draft"]["rewrittenCopy"] == "edited copy"
+
+    task_payload = json.loads(patch_response.json()["generationTasks"][0]["payload"])
+    assert task_payload["scenePrompt"] == "updated scene prompt"
+    assert task_payload["characterPrompt"] == "edited lead"
+    assert task_payload["rewrittenCopy"] == "edited copy"
+
+
+def test_workspace_payload_omits_story_data(monkeypatch, tmp_path):
     app_module = load_test_app(monkeypatch, tmp_path)
     project_id = create_project(app_module)
 
@@ -202,8 +349,8 @@ def test_workspace_payload_includes_story_beats_and_story(monkeypatch, tmp_path)
 
     assert response.status_code == 200
     payload = response.json()
-    assert "storyBeats" in payload
-    assert "story" in payload
+    assert "storyBeats" not in payload
+    assert "story" not in payload
 
 
 def test_ingest_status_reports_background_progress(monkeypatch, tmp_path):

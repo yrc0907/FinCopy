@@ -1,7 +1,9 @@
 import type {
   DraftGenerationPayload,
   GenerationTaskPayload,
+  SceneDraftPatchPayload,
   WorkspaceIngestStatus,
+  WorkspaceProcessingPayload,
   WorkspacePayload,
 } from "../types/workspace";
 import { ensureBackendReady, resolveBackendUrl } from "./backend-runtime";
@@ -62,12 +64,50 @@ export const startProjectIngest = async (projectId: string) =>
 export const fetchProjectIngestStatus = async (projectId: string) =>
   requestIngestStatus(`/api/projects/${projectId}/ingest-status`);
 
+export const updateProjectProcessing = async (
+  projectId: string,
+  payload: WorkspaceProcessingPayload,
+) =>
+  requestWorkspace(`/api/projects/${projectId}/processing`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
 export const generateProjectDrafts = async (
   projectId: string,
   payload: DraftGenerationPayload,
 ) =>
   requestWorkspace(`/api/projects/${projectId}/drafts/generate`, {
     method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+export const generateProjectSceneDraft = async (
+  projectId: string,
+  sceneId: string,
+  payload: DraftGenerationPayload,
+) =>
+  requestWorkspace(`/api/projects/${projectId}/scenes/${sceneId}/draft`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+export const updateProjectSceneDraft = async (
+  projectId: string,
+  sceneId: string,
+  payload: SceneDraftPatchPayload,
+) =>
+  requestWorkspace(`/api/projects/${projectId}/scenes/${sceneId}/draft`, {
+    method: "PATCH",
     headers: {
       "Content-Type": "application/json",
     },

@@ -8,7 +8,9 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from story_pipeline import build_story_summary, merge_scenes_into_beats
+from workspace_draft_service import (
+    generate_and_persist_scene_draft,
+)
 from workspace_ingest import (
     IngestJobStore,
     build_ingest_status_payload,
@@ -73,11 +75,13 @@ def init_workspace_database(connection: sqlite3.Connection) -> None:
             first_frame TEXT,
             last_frame TEXT,
             video_frame TEXT,
+            clip_file TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         )
         """
     )
+    ensure_column(connection, "project_scenes", "clip_file", "TEXT")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS scene_drafts (
@@ -93,6 +97,7 @@ def init_workspace_database(connection: sqlite3.Connection) -> None:
             style TEXT NOT NULL,
             camera TEXT NOT NULL,
             camera_motion TEXT NOT NULL DEFAULT '',
+            lighting TEXT NOT NULL DEFAULT '',
             emotion TEXT NOT NULL DEFAULT '',
             key_objects TEXT NOT NULL DEFAULT '',
             ocr_text TEXT NOT NULL DEFAULT '',
@@ -102,6 +107,9 @@ def init_workspace_database(connection: sqlite3.Connection) -> None:
             video_prompt TEXT NOT NULL,
             image_prompt TEXT NOT NULL,
             split_prompt TEXT NOT NULL,
+            scene_prompt TEXT NOT NULL DEFAULT '',
+            motion_prompt TEXT NOT NULL DEFAULT '',
+            negative_prompt TEXT NOT NULL DEFAULT '',
             rewritten_copy TEXT NOT NULL,
             character_prompt TEXT NOT NULL,
             created_at INTEGER NOT NULL,
@@ -111,12 +119,16 @@ def init_workspace_database(connection: sqlite3.Connection) -> None:
     )
     ensure_column(connection, "scene_drafts", "characters", "TEXT NOT NULL DEFAULT ''")
     ensure_column(connection, "scene_drafts", "camera_motion", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(connection, "scene_drafts", "lighting", "TEXT NOT NULL DEFAULT ''")
     ensure_column(connection, "scene_drafts", "emotion", "TEXT NOT NULL DEFAULT ''")
     ensure_column(connection, "scene_drafts", "key_objects", "TEXT NOT NULL DEFAULT ''")
     ensure_column(connection, "scene_drafts", "ocr_text", "TEXT NOT NULL DEFAULT ''")
     ensure_column(connection, "scene_drafts", "asr_text", "TEXT NOT NULL DEFAULT ''")
     ensure_column(connection, "scene_drafts", "audio_rhythm", "TEXT NOT NULL DEFAULT ''")
     ensure_column(connection, "scene_drafts", "audio_mood", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(connection, "scene_drafts", "scene_prompt", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(connection, "scene_drafts", "motion_prompt", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(connection, "scene_drafts", "negative_prompt", "TEXT NOT NULL DEFAULT ''")
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS generation_tasks (
@@ -130,100 +142,6 @@ def init_workspace_database(connection: sqlite3.Connection) -> None:
             updated_at INTEGER NOT NULL
         )
         """
-    )
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS story_beats (
-            id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            beat_index INTEGER NOT NULL,
-            title TEXT NOT NULL,
-            start_seconds REAL NOT NULL,
-            end_seconds REAL NOT NULL,
-            scene_ids_json TEXT NOT NULL,
-            summary TEXT NOT NULL,
-            characters TEXT NOT NULL,
-            setting TEXT NOT NULL,
-            emotion TEXT NOT NULL,
-            asr_text TEXT NOT NULL,
-            ocr_text TEXT NOT NULL,
-            merge_confidence REAL NOT NULL,
-            relation_type TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        )
-        """
-    )
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS project_stories (
-            project_id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            hook TEXT NOT NULL,
-            summary TEXT NOT NULL,
-            beats_json TEXT NOT NULL,
-            created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
-        )
-        """
-    )
-
-
-def persist_story_outputs(
-    connection: sqlite3.Connection,
-    project_id: str,
-    beats: list[dict[str, Any]],
-    story: dict[str, Any],
-    now: int,
-) -> None:
-    connection.execute("DELETE FROM story_beats WHERE project_id = ?", (project_id,))
-    connection.execute("DELETE FROM project_stories WHERE project_id = ?", (project_id,))
-
-    for beat_index, beat in enumerate(beats, start=1):
-        connection.execute(
-            """
-            INSERT INTO story_beats (
-                id, project_id, beat_index, title, start_seconds, end_seconds,
-                scene_ids_json, summary, characters, setting, emotion, asr_text,
-                ocr_text, merge_confidence, relation_type, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                beat["id"],
-                project_id,
-                beat_index,
-                beat["title"],
-                beat["startSeconds"],
-                beat["endSeconds"],
-                json.dumps(beat["sceneIds"]),
-                beat["summary"],
-                beat["characters"],
-                beat["setting"],
-                beat["emotion"],
-                beat["asrText"],
-                beat["ocrText"],
-                beat["mergeConfidence"],
-                beat["relationType"],
-                now,
-                now,
-            ),
-        )
-
-    connection.execute(
-        """
-        INSERT INTO project_stories (
-            project_id, title, hook, summary, beats_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            project_id,
-            story["title"],
-            story["hook"],
-            story["summary"],
-            json.dumps(story["beats"]),
-            now,
-            now,
-        ),
     )
 
 
@@ -306,10 +224,7 @@ def create_workspace_router(
             workspace_dir = videos_dir / "workspaces" / project_id
             video_path = videos_dir / str(project_row["stored_file_name"])
             connection.execute("DELETE FROM scene_drafts WHERE project_id = ?", (project_id,))
-            connection.execute("DELETE FROM story_beats WHERE project_id = ?", (project_id,))
-            connection.execute("DELETE FROM project_stories WHERE project_id = ?", (project_id,))
             now = int(time.time() * 1000)
-            beat_inputs: list[dict[str, Any]] = []
 
             for scene_row in scene_rows:
                 analysis = analyze_scene(
@@ -328,10 +243,11 @@ def create_workspace_router(
                     """
                     INSERT INTO scene_drafts (
                         id, scene_id, project_id, visual_summary, characters, subject, setting, action,
-                        composition, style, camera, camera_motion, emotion, key_objects, ocr_text,
-                        asr_text, audio_rhythm, audio_mood, video_prompt, image_prompt, split_prompt,
-                        rewritten_copy, character_prompt, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        composition, style, camera, camera_motion, lighting, emotion, key_objects,
+                        ocr_text, asr_text, audio_rhythm, audio_mood, video_prompt, image_prompt,
+                        split_prompt, scene_prompt, motion_prompt, negative_prompt, rewritten_copy,
+                        character_prompt, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(uuid4()),
@@ -346,6 +262,7 @@ def create_workspace_router(
                         draft["style"],
                         draft["camera"],
                         draft["cameraMotion"],
+                        draft["lighting"],
                         draft["emotion"],
                         draft["keyObjects"],
                         draft["ocrText"],
@@ -355,33 +272,61 @@ def create_workspace_router(
                         draft["videoPrompt"],
                         draft["imagePrompt"],
                         draft["splitPrompt"],
+                        draft["scenePrompt"],
+                        draft["motionPrompt"],
+                        draft["negativePrompt"],
                         draft["rewrittenCopy"],
                         draft["characterPrompt"],
                         now,
                         now,
                     ),
                 )
-                beat_inputs.append(
-                    {
-                        "id": scene_row["id"],
-                        "startSeconds": float(scene_row["start_seconds"]),
-                        "endSeconds": float(scene_row["end_seconds"]),
-                        "analysis": {
-                            "characters": draft["characters"],
-                            "setting": draft["setting"],
-                            "action": draft["action"],
-                            "emotion": draft["emotion"],
-                            "asrText": draft["asrText"],
-                            "ocrText": draft["ocrText"],
-                            "audioRhythm": draft["audioRhythm"],
-                            "audioMood": draft["audioMood"],
-                        },
-                    }
-                )
 
-            beats = merge_scenes_into_beats(beat_inputs, payload.llmConfig.model_dump())
-            story = build_story_summary(beats)
-            persist_story_outputs(connection, project_id, beats, story, now)
+            connection.execute(
+                "UPDATE projects SET analysis_status = 'ready', updated_at = ? WHERE id = ?",
+                (now, project_id),
+            )
+            connection.commit()
+            project_row = fetch_project_or_404(connection, project_id)
+            return build_workspace_payload(connection, request, project_row, serialize_project)
+        finally:
+            connection.close()
+
+    @router.post("/api/projects/{project_id}/scenes/{scene_id}/draft")
+    async def generate_project_scene_draft(
+        project_id: str,
+        scene_id: str,
+        payload: DraftGenerationRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        connection = get_db_connection()
+
+        try:
+            project_row = fetch_project_or_404(connection, project_id)
+            scene_rows = load_scene_rows(connection, project_id)
+            scene_row = next((row for row in scene_rows if row["id"] == scene_id), None)
+
+            if not scene_rows:
+                raise HTTPException(status_code=400, detail="Please ingest the project before generating drafts.")
+
+            if scene_row is None:
+                raise HTTPException(status_code=404, detail="Scene not found.")
+
+            workspace_dir = videos_dir / "workspaces" / project_id
+            video_path = videos_dir / str(project_row["stored_file_name"])
+            now = int(time.time() * 1000)
+
+            generate_and_persist_scene_draft(
+                connection,
+                project_id,
+                scene_row,
+                workspace_dir,
+                video_path,
+                payload.characterPrompt,
+                payload.vlmConfig.model_dump(),
+                payload.llmConfig.model_dump(),
+                now,
+            )
 
             connection.execute(
                 "UPDATE projects SET analysis_status = 'ready', updated_at = ? WHERE id = ?",
@@ -432,6 +377,9 @@ def create_workspace_router(
                         "videoPrompt": draft_row["video_prompt"],
                         "imagePrompt": draft_row["image_prompt"],
                         "splitPrompt": draft_row["split_prompt"],
+                        "scenePrompt": draft_row["scene_prompt"],
+                        "motionPrompt": draft_row["motion_prompt"],
+                        "negativePrompt": draft_row["negative_prompt"],
                         "rewrittenCopy": draft_row["rewritten_copy"],
                         "characterPrompt": draft_row["character_prompt"],
                         "characters": draft_row["characters"],

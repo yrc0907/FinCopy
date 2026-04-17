@@ -6,7 +6,15 @@ from typing import Callable
 
 from fastapi import HTTPException
 
-from video_pipeline import build_scene_frame_set, detect_shot_intervals, probe_video
+import workspace_processing
+from video_pipeline import (
+    analyze_audio_segment,
+    build_scene_frame_set,
+    detect_scene_ocr,
+    detect_shot_intervals,
+    probe_video,
+    transcribe_scene_audio,
+)
 
 GetDbConnection = Callable[[], sqlite3.Connection]
 FetchProjectOr404 = Callable[[sqlite3.Connection, str], sqlite3.Row]
@@ -103,14 +111,17 @@ def run_project_ingest(
         metadata = probe_video(video_path)
         progress_callback and progress_callback(18, "Detecting shots")
         intervals = detect_shot_intervals(video_path)
+        processing_settings = workspace_processing.load_processing_settings(connection, project_id)
+        processing_runtime = workspace_processing.get_processing_runtime(
+            bool(processing_settings["preferCuda"])
+        )
+        use_cuda = processing_runtime["activeDevice"] == "cuda"
         workspace_dir = videos_dir / "workspaces" / project_id
         workspace_dir.mkdir(parents=True, exist_ok=True)
 
         connection.execute("DELETE FROM generation_tasks WHERE project_id = ?", (project_id,))
         connection.execute("DELETE FROM scene_drafts WHERE project_id = ?", (project_id,))
         connection.execute("DELETE FROM project_scenes WHERE project_id = ?", (project_id,))
-        connection.execute("DELETE FROM story_beats WHERE project_id = ?", (project_id,))
-        connection.execute("DELETE FROM project_stories WHERE project_id = ?", (project_id,))
         connection.commit()
 
         total_intervals = max(1, len(intervals))
@@ -118,12 +129,41 @@ def run_project_ingest(
 
         for index, (start, end) in enumerate(intervals, start=1):
             frames = build_scene_frame_set(video_path, workspace_dir, index, start, end)
+            frame_paths = [
+                workspace_dir / frames["firstFrame"],
+                workspace_dir / frames["videoFrame"],
+                workspace_dir / frames["lastFrame"],
+            ]
+            ocr_text = ""
+            asr_text = ""
+            audio = analyze_audio_segment(video_path, start, end)
+
+            if processing_settings["ocrEnabled"]:
+                progress = min(82, 26 + round(((index - 0.66) / total_intervals) * 56))
+                progress_callback and progress_callback(progress, f"OCR scene {index}/{total_intervals}")
+                ocr_text = detect_scene_ocr(
+                    frame_paths,
+                    ocr_region=processing_settings["ocrRegion"],
+                    prefer_cuda=use_cuda,
+                )
+
+            if processing_settings["asrEnabled"]:
+                progress = min(92, 26 + round(((index - 0.22) / total_intervals) * 64))
+                progress_callback and progress_callback(progress, f"ASR scene {index}/{total_intervals}")
+                asr_text = transcribe_scene_audio(
+                    video_path,
+                    start,
+                    end,
+                    prefer_cuda=use_cuda,
+                )
+
             connection.execute(
                 """
                 INSERT INTO project_scenes (
                     id, project_id, scene_index, title, start_seconds, end_seconds,
-                    first_frame, last_frame, video_frame, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    first_frame, last_frame, video_frame, clip_file,
+                    ocr_text, asr_text, audio_rhythm, audio_mood, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     f"{project_id}-scene-{index}",
@@ -135,6 +175,11 @@ def run_project_ingest(
                     frames["firstFrame"],
                     frames["lastFrame"],
                     frames["videoFrame"],
+                    frames.get("clipFile", ""),
+                    ocr_text,
+                    asr_text,
+                    audio["audioRhythm"],
+                    audio["audioMood"],
                     now,
                     now,
                 ),
